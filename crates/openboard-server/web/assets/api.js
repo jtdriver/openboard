@@ -167,6 +167,10 @@ export async function login(code) {
   return adopt(await send("POST", "/v1/web/login", { body: { code } }));
 }
 
+export function cliInvite() {
+  return request("POST", "/v1/web/cli-invite", { body: {} });
+}
+
 function adopt(session) {
   csrfToken = session.csrf_token || null;
   shownActorId = session.actor.id;

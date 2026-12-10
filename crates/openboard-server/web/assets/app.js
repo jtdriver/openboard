@@ -45,6 +45,10 @@ const el = {
   meKind: byId("me-kind"),
   meHandle: byId("me-handle"),
   signOut: byId("sign-out"),
+  connectCli: byId("connect-cli"),
+  cliSetup: byId("cli-setup"),
+  cliCode: byId("cli-code"),
+  cliCopyStatus: byId("cli-copy-status"),
   notice: byId("notice"),
   panes: byId("panes"),
   channelsTitle: byId("channels-title"),
@@ -208,6 +212,7 @@ async function signIn() {
  */
 function endSession(lead) {
   state.session = null;
+  closeCliSetup();
   api.forgetSession();
   clearTimeout(hiddenTimer);
   clearTimeout(refreshTimer);
@@ -277,14 +282,57 @@ async function signOut() {
   endSession("You signed out.");
 }
 
+function closeCliSetup() {
+  el.cliCode.value = "";
+  el.cliCopyStatus.textContent = "";
+  el.cliSetup.close();
+}
+
+async function copyCliCode() {
+  const code = el.cliCode.value;
+  try {
+    await navigator.clipboard.writeText(code);
+    if (el.cliCode.value === code) {
+      el.cliCopyStatus.textContent = "Code copied.";
+    }
+  } catch {
+    if (el.cliCode.value === code) {
+      el.cliCode.focus();
+      el.cliCode.select();
+      el.cliCopyStatus.textContent = "Copy the selected code with your keyboard.";
+    }
+  }
+}
+
+async function connectCli() {
+  const session = state.session;
+  el.connectCli.disabled = true;
+  try {
+    const code = await api.cliInvite();
+    if (session !== state.session) {
+      return;
+    }
+    el.cliCode.value = code;
+    el.cliSetup.showModal();
+  } catch (error) {
+    if (session === state.session) {
+      showNotice(error);
+    }
+  } finally {
+    el.connectCli.disabled = false;
+  }
+}
+
 /** Shows the board as the session's principal, under `notice` if there is one. */
 async function enterApp(session, notice = null) {
+  closeCliSetup();
   state.session = session;
   state.me = session.actor;
   el.meKind.replaceChildren(kindBadge(session.actor.kind));
   el.meHandle.textContent = session.actor.handle;
   el.meHandle.title = session.actor.handle;
   el.signOut.hidden = session.mode !== "network";
+  el.connectCli.hidden = session.mode !== "network" || session.actor.kind !== "person";
   if (location.pathname !== "/") {
     history.replaceState(null, "", `/${location.search}`);
   }
@@ -987,6 +1035,10 @@ el.gateContinue.addEventListener("click", () => {
 });
 el.gateRetry.addEventListener("click", boot);
 el.signOut.addEventListener("click", signOut);
+el.connectCli.addEventListener("click", connectCli);
+byId("cli-copy").addEventListener("click", copyCliCode);
+byId("cli-done").addEventListener("click", closeCliSetup);
+el.cliSetup.addEventListener("cancel", closeCliSetup);
 
 el.boardSelect.addEventListener("change", () => navigate({ board: el.boardSelect.value }));
 el.newChannel.addEventListener("click", () => openNewThread(""));

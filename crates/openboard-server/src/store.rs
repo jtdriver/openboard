@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use openboard_api::auth::Invite;
 use openboard_api::{
     event_types, Actor, BoardInfo, ChannelInfo, Event, LabelsRequest, Mention, Message, Reaction,
     Thread, ThreadSummary, MAX_REACTION_NAMES_PER_MESSAGE,
@@ -824,15 +825,41 @@ impl Store {
     pub(crate) fn join(
         &self,
         code: &str,
+        kind: InviteKind,
         client: Option<IpAddr>,
     ) -> Result<Option<(String, Credential)>> {
-        self.redeem(
-            code,
-            InviteKind::Agent,
-            log_kinds::ENROL_SUCCEEDED,
-            client,
-            None,
+        self.redeem(code, kind, log_kinds::ENROL_SUCCEEDED, client, None)
+    }
+
+    pub(crate) fn cli_invite(&self, session: &Credential) -> Result<Option<Invite>> {
+        const CODE_TTL_MS: i64 = 5 * 60 * 1000;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_ms();
+        // Reserve the full time the code can be pending so the CLI login
+        // cannot outlive the session's original expiry even on late redemption.
+        let token_ttl = session.expires_ms - now - CODE_TTL_MS;
+        if token_ttl <= 0 || !identity::credential_usable(&tx, &session.id, now)? {
+            return Ok(None);
+        }
+        let url = identity::meta_get(&tx, identity::META_URL)?
+            .ok_or_else(|| StoreError::Other("the network board has no recorded URL".into()))?;
+        let fingerprint = identity::meta_get(&tx, identity::META_FINGERPRINT)?;
+        let invite = identity::create_invite(
+            &tx,
+            &session.handle,
+            InviteKind::PersonCli,
+            CODE_TTL_MS,
+            token_ttl,
+            now,
         )
+        .map_err(StoreError::Other)?;
+        tx.commit()?;
+        Ok(Some(Invite {
+            url,
+            fingerprint,
+            code: invite.code,
+        }))
     }
 
     /// Swaps a person's sign-in code for a browser session. Returns the

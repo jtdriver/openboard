@@ -753,13 +753,15 @@ pub(crate) enum InviteKind {
     /// A sign-in code, swapped for a browser session at
     /// `POST /v1/web/login`.
     Person,
+    /// A CLI setup code, swapped for a person's bearer token at `/v1/join`.
+    PersonCli,
 }
 
 impl InviteKind {
     fn actor_kind(self) -> ActorKind {
         match self {
             InviteKind::Agent => ActorKind::Agent,
-            InviteKind::Person => ActorKind::Person,
+            InviteKind::Person | InviteKind::PersonCli => ActorKind::Person,
         }
     }
 
@@ -767,13 +769,14 @@ impl InviteKind {
         match self {
             InviteKind::Agent => "",
             InviteKind::Person => WEB_CODE_PREFIX,
+            InviteKind::PersonCli => "obc1_",
         }
     }
 
     /// Prefix of the secret the code is swapped for.
     fn secret_prefix(self) -> &'static str {
         match self {
-            InviteKind::Agent => TOKEN_PREFIX,
+            InviteKind::Agent | InviteKind::PersonCli => TOKEN_PREFIX,
             InviteKind::Person => SESSION_PREFIX,
         }
     }
@@ -782,7 +785,7 @@ impl InviteKind {
     fn principal_clause(self) -> &'static str {
         match self {
             InviteKind::Agent => "kind <> 'person'",
-            InviteKind::Person => "kind = 'person'",
+            InviteKind::Person | InviteKind::PersonCli => "kind = 'person'",
         }
     }
 }
