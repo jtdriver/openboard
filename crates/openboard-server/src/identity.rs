@@ -927,10 +927,6 @@ pub(crate) fn redeem(
     now_ms: i64,
 ) -> Result<Option<(String, Credential)>, String> {
     let sql = |error: rusqlite::Error| error.to_string();
-    // Made before the code is looked at, so a failed attempt does the same
-    // work as a successful one up to the first write.
-    let token = format!("{}{}", kind.secret_prefix(), random_hex(SECRET_BYTES)?);
-    let credential_id = format!("crd_{}", random_hex(8)?);
     let code_hash = sha256_hex(code);
 
     let consumed = conn
@@ -955,6 +951,19 @@ pub(crate) fn redeem(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(sql)?;
+    issue_credential(conn, kind, &principal_id, now_ms, token_ttl_ms).map(Some)
+}
+
+pub(crate) fn issue_credential(
+    conn: &Connection,
+    kind: InviteKind,
+    principal_id: &str,
+    now_ms: i64,
+    token_ttl_ms: i64,
+) -> Result<(String, Credential), String> {
+    let sql = |error: rusqlite::Error| error.to_string();
+    let token = format!("{}{}", kind.secret_prefix(), random_hex(SECRET_BYTES)?);
+    let credential_id = format!("crd_{}", random_hex(8)?);
     conn.execute(
         "INSERT INTO credentials (id, principal_id, token_hash, created_ms, expires_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -971,7 +980,7 @@ pub(crate) fn redeem(
         .map_err(sql)?
         .ok_or_else(|| "the new credential vanished".to_owned())?;
     debug_assert!(credential.usable_at(now_ms) || token_ttl_ms <= 0);
-    Ok(Some((token, credential)))
+    Ok((token, credential))
 }
 
 /// What a revocation changed.
@@ -1011,6 +1020,17 @@ pub(crate) fn revoke_principal(
          WHERE principal_id = ?2 AND used_ms IS NULL AND revoked_ms IS NULL",
         params![now_ms, principal_id],
     )?;
+    // Offline operator commands can open databases before migration.
+    if conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'github_people')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        conn.execute(
+            "UPDATE github_people SET disabled = 1 WHERE person_id = ?1",
+            [&principal_id],
+        )?;
+    }
     for id in &credentials {
         log(
             conn,

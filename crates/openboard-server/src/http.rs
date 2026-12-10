@@ -70,6 +70,7 @@ use crate::store::{
 use crate::Mode;
 
 mod access;
+mod github_routes;
 mod grants_routes;
 mod presence_routes;
 mod tasks;
@@ -125,6 +126,7 @@ impl Hub {
 }
 
 pub(crate) struct AppState {
+    github_signin: Option<crate::github_signin::GithubSignIn>,
     store: Store,
     authz: Authorizer,
     hub: Hub,
@@ -136,6 +138,7 @@ pub(crate) struct AppState {
     retention: LogRetention,
     /// Failed enrolment and sign-in attempts per client address.
     joins: RateTable<IpAddr>,
+    github_starts: RateTable<IpAddr>,
     /// Failed authentications per client address.
     auth_failures: RateTable<IpAddr>,
     /// Failure entries written to the security log, over all clients.
@@ -157,6 +160,7 @@ type Shared = Arc<AppState>;
 
 /// What [`router`] is built from.
 pub(crate) struct Parts {
+    pub github_signin: Option<crate::github_signin::GithubSignIn>,
     pub store: Store,
     pub authz: Authorizer,
     pub mode: Mode,
@@ -235,6 +239,7 @@ pub(crate) fn router(parts: Parts) -> (Router, Maintenance) {
     let max_message_chars = parts.max_message_chars;
     let hsts = parts.hsts;
     let state = Arc::new(AppState {
+        github_signin: parts.github_signin,
         store: parts.store,
         authz: parts.authz,
         hub: Hub::default(),
@@ -244,6 +249,7 @@ pub(crate) fn router(parts: Parts) -> (Router, Maintenance) {
         retention: parts.retention,
         requests: RateTable::new(),
         joins: RateTable::new(),
+        github_starts: RateTable::new(),
         auth_failures: RateTable::new(),
         failure_log: RateTable::new(),
         failure_log_by_address: RateTable::new(),
@@ -261,6 +267,11 @@ pub(crate) fn router(parts: Parts) -> (Router, Maintenance) {
         .route(JOIN_PATH, post(join))
         .route(LOGIN_PATH, post(web_login))
         .route("/v1/web/cli-invite", post(cli_invite))
+        .route(
+            GITHUB_PATH,
+            get(github_routes::enabled).post(github_routes::start),
+        )
+        .route(GITHUB_REDEEM_PATH, post(github_routes::redeem))
         .route(SESSION_PATH, get(web_session))
         .route("/v1/whoami", get(whoami))
         .route("/v1/logout", post(logout))
@@ -353,6 +364,8 @@ pub(crate) fn router(parts: Parts) -> (Router, Maintenance) {
 const HEALTH_PATH: &str = "/v1/health";
 const JOIN_PATH: &str = "/v1/join";
 const LOGIN_PATH: &str = "/v1/web/login";
+const GITHUB_PATH: &str = "/v1/web/github";
+const GITHUB_REDEEM_PATH: &str = "/v1/web/github/redeem";
 /// Describes the caller's session. It needs a credential like any route.
 const SESSION_PATH: &str = "/v1/web/session";
 
@@ -364,8 +377,11 @@ fn needs_no_token(method: &Method, path: &str) -> bool {
     if path == HEALTH_PATH || path == JOIN_PATH {
         return true;
     }
-    if path == LOGIN_PATH {
+    if path == LOGIN_PATH || path == GITHUB_REDEEM_PATH {
         return method == Method::POST;
+    }
+    if path == GITHUB_PATH {
+        return method == Method::GET || method == Method::POST;
     }
     if method != Method::GET {
         return false;
@@ -2011,9 +2027,19 @@ async fn web_login(
             )
             .await);
     };
+    signed_in_response(&state, &cookie_name, secret, credential, profile.as_deref())
+}
+
+fn signed_in_response(
+    state: &AppState,
+    cookie_name: &str,
+    secret: String,
+    credential: Credential,
+    profile: Option<&str>,
+) -> ApiResult<Response> {
     let max_age = credential.expires_ms.saturating_sub(credential.created_ms) / 1000;
     let session = Session {
-        actor: credential.principal().actor(profile.as_deref()),
+        actor: credential.principal().actor(profile),
         mode: state.mode.as_str().to_owned(),
         csrf_token: Some(identity::csrf_token(&secret)),
         credential: Some(credential.info()),
@@ -2021,7 +2047,7 @@ async fn web_login(
     let mut response = Json(session).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        session_cookie_header(&cookie_name, &secret, max_age.max(0))?,
+        session_cookie_header(cookie_name, &secret, max_age.max(0))?,
     );
     Ok(response)
 }
