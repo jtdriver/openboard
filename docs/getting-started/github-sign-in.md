@@ -2,6 +2,12 @@
 
 GitHub sign-in is optional. It does not create people or change grants. The board does not contact GitHub. A separate helper handles OAuth.
 
+### Driver deployment
+
+The Driver fork supports unpublished containers on a dedicated Docker bridge. Set `OPENBOARD_TRUST_ENVOY=1` only there. The helper can then bind `OPENBOARD_GITHUB_LISTEN=0.0.0.0:7879`. The network board requires one `X-Real-IP` from a private IPv4 peer. Envoy must overwrite that header with the direct client address. Request limits use this address; connection and handshake limits apply to Envoy as a whole.
+
+ECS injects `OPENBOARD_GITHUB_CONFIG` as the board's JSON configuration and `OPENBOARD_GITHUB_SIGNING_KEY_BASE64` as the helper's standard base64-encoded DER key. They take precedence over the files below.
+
 ## Choose a helper URL
 
 Serve the helper over HTTPS.

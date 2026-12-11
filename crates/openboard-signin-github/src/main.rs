@@ -71,7 +71,15 @@ impl Config {
 
 fn signing_key() -> Result<EcdsaKeyPair, &'static str> {
     const KEY: &str = "OPENBOARD_GITHUB_SIGNING_KEY_FILE";
-    let der = std::fs::read(required(KEY)?).map_err(|_| "cannot read the GitHub signing key")?;
+    let der = match std::env::var("OPENBOARD_GITHUB_SIGNING_KEY_BASE64") {
+        Ok(encoded) => BASE64_STANDARD
+            .decode(encoded)
+            .map_err(|_| "invalid signing key encoding")?,
+        Err(std::env::VarError::NotUnicode(_)) => return Err("invalid signing key encoding"),
+        Err(std::env::VarError::NotPresent) => {
+            std::fs::read(required(KEY)?).map_err(|_| "cannot read the GitHub signing key")?
+        }
+    };
     EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &der, &SystemRandom::new())
         .map_err(|_| "the GitHub signing key must be a P-384 PKCS#8 DER key")
 }
@@ -446,8 +454,12 @@ async fn run() -> Result<(), &'static str> {
         Ok(value) => value
             .parse::<SocketAddr>()
             .ok()
-            .filter(|addr| addr.ip().is_loopback())
-            .ok_or("OPENBOARD_GITHUB_LISTEN must be a loopback address with a port")?,
+            .filter(|addr| {
+                addr.ip().is_loopback()
+                    || (addr.ip().is_unspecified()
+                        && std::env::var("OPENBOARD_TRUST_ENVOY").as_deref() == Ok("1"))
+            })
+            .ok_or("non-loopback listening requires an unpublished Envoy backend")?,
         Err(std::env::VarError::NotPresent) => SocketAddr::from(([127, 0, 0, 1], 7879)),
         Err(std::env::VarError::NotUnicode(_)) => return Err("invalid OPENBOARD_GITHUB_LISTEN"),
     };

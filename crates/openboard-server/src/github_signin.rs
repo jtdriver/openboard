@@ -60,10 +60,18 @@ fn github_id(value: &str) -> bool {
 
 impl GithubSignIn {
     pub(crate) fn load(dir: &Path, public_url: Option<&str>) -> Result<Option<Self>, String> {
-        let bytes = match std::fs::read(dir.join("github-signin.json")) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("cannot read github-signin.json: {error}")),
+        let bytes = match std::env::var("OPENBOARD_GITHUB_CONFIG") {
+            Ok(config) => config.into_bytes(),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err("invalid OPENBOARD_GITHUB_CONFIG".into())
+            }
+            Err(std::env::VarError::NotPresent) => {
+                match std::fs::read(dir.join("github-signin.json")) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(format!("cannot read github-signin.json: {error}")),
+                }
+            }
         };
         let settings: Settings = serde_json::from_slice(&bytes)
             .map_err(|_| "github-signin.json is not valid GitHub sign-in config")?;

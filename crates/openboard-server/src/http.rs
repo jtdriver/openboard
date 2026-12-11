@@ -722,6 +722,31 @@ struct Identity {
     client: Option<IpAddr>,
 }
 
+// Only enable on an unpublished Docker bridge listener. Envoy overwrites
+// this header with the socket peer on every request, including pooled ones.
+fn envoy_client(peer: Option<IpAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+    if !matches!(peer, Some(IpAddr::V4(ip)) if ip.is_private()) {
+        return None;
+    }
+    let mut values = headers.get_all("x-real-ip").iter();
+    let ip = values.next()?.to_str().ok()?.parse().ok()?;
+    values.next().is_none().then_some(ip)
+}
+
+#[test]
+fn envoy_requires_a_private_peer_and_one_address() {
+    let peer = Some(IpAddr::from([172, 17, 0, 2]));
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.3"));
+    assert_eq!(envoy_client(peer, &headers), None);
+    headers.insert("x-real-ip", HeaderValue::from_static("192.0.2.1"));
+    let client = Some(IpAddr::from([192, 0, 2, 1]));
+    assert_eq!(envoy_client(peer, &headers), client);
+    assert_eq!(envoy_client(client, &headers), None);
+    headers.append("x-real-ip", HeaderValue::from_static("192.0.2.2"));
+    assert_eq!(envoy_client(peer, &headers), None);
+}
+
 /// The first thing every request meets.
 ///
 /// Local mode has no auth, so a web page must not be able to reach the board
@@ -739,10 +764,20 @@ struct Identity {
 /// [`check_csrf`]. They too run before routing, so a refused write reaches
 /// no handler and changes nothing.
 async fn gate(State(state): State<Shared>, mut request: Request, next: Next) -> Response {
-    let client = request
+    let peer = request
         .extensions()
         .get::<ConnectInfo<ClientAddr>>()
         .map(|ConnectInfo(ClientAddr(addr))| addr.ip());
+    let client = if matches!(state.mode, Mode::Network)
+        && std::env::var("OPENBOARD_TRUST_ENVOY").as_deref() == Ok("1")
+    {
+        let Some(address) = envoy_client(peer, request.headers()) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        Some(address)
+    } else {
+        peer
+    };
     let identity = match state.mode {
         Mode::Local => {
             let allowed = match request.headers().get(header::HOST) {

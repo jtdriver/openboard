@@ -34,9 +34,9 @@ those tools' documentation and have not yet been run against a public host.
   Nothing of Openboard's listens on 80: `certbot` uses it for a few seconds
   when it obtains or renews the certificate.
 
-The board terminates TLS itself. Do not put a reverse proxy in front of it:
-it reads each client's address from the connection, and its rate limits and
-its security log would then see only the proxy.
+By default the board terminates TLS and reads each client's address from the
+connection. A reverse proxy makes all clients share one address. For the
+Driver fork's isolated Envoy setup, see [Driver deployment](github-sign-in.md#driver-deployment).
 
 ## 2. Point the name at the machine
 
